@@ -1,74 +1,56 @@
 # PP&DT Analysis
 
-Minimal post-session PP&DT upload and review tool using React + Vite (`frontend/`) and Python FastAPI (`backend/`).
+Post-session PP&DT upload and review tool built with **Streamlit** (`streamlit_app.py`) and **Google Gemini** (`google-genai`).
 
 Uploads:
 1. Original PP&DT picture (`JPG` or `PNG`)
 2. Handwritten character details and story (`JPG`, `PNG`, or `PDF`)
 3. Previously recorded narration video (`MP4` or `WebM`)
 
-No database, login, Docker, background workers, or persistent history. Uploaded files are processed in a temporary directory that is automatically deleted after processing or failure.
+Includes a downloadable PDF report (`ppdt_analysis_report.pdf`) covering all 8 review sections. No database, login, Docker, background workers, or persistent history — uploaded files are processed in a temporary directory that is automatically deleted after processing or failure.
 
 ## Required Tools
 
 - **Python** 3.12+ (3.13 supported)
-- **Node.js** 20+ and `npm`
-- **FFmpeg** (including `ffprobe`) on `PATH` for audio extraction and sampled video frames
+- **FFmpeg** (including `ffprobe`) on `PATH` for audio extraction and sampled video frames (installed automatically via `packages.txt` on Streamlit Community Cloud)
 
 ## Install Dependencies
 
-### Backend
-```bash
+```powershell
 python -m venv .venv
-# Windows PowerShell: .venv\Scripts\Activate.ps1
-# macOS/Linux:        source .venv/bin/activate
-pip install -r backend/requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
-### Frontend
-```bash
-cd frontend
-npm install
+## Environment Variables / Secrets
+
+### Local
+Copy `.env.example` to `.env` in the project root and set:
+
+```env
+GEMINI_API_KEY=your_gemini_api_key_here
+GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 
-## Environment Variables
+Never commit `.env`.
 
-Copy `.env.example` to `.env` in the project root and set your credentials:
+### Streamlit Community Cloud
+Add `GEMINI_API_KEY` (and optional `GEMINI_MODEL`) in **App Settings → Secrets**:
 
-- `MULTIMODAL_PROVIDER`: `gemini` or `openai`
-- `STT_PROVIDER`: `openai` (Whisper segment timestamps) or `gemini`
-- `GEMINI_API_KEY` / `OPENAI_API_KEY`: required for the selected providers
-- Size/duration limits: `MAX_IMAGE_SIZE_MB`, `MAX_SHEET_SIZE_MB`, `MAX_PDF_PAGES`, `MAX_VIDEO_SIZE_MB`, `MAX_VIDEO_DURATION_SECONDS`, `MAX_SAMPLED_FRAMES`
-
-Never commit `.env`. If credentials are missing, the upload UI still works and explains that analysis requires API configuration (no fake results are returned).
-
-## Start Backend and Frontend
-
-Backend (from project root):
-```bash
-uvicorn main:app --app-dir backend --reload --host 127.0.0.1 --port 8000
+```toml
+GEMINI_API_KEY = "your_gemini_api_key_here"
+GEMINI_MODEL = "gemini-3.5-flash-lite"
 ```
 
-Frontend (second terminal):
-```bash
-cd frontend
-npm run dev
+## Run Locally
+
+```powershell
+.\.venv\Scripts\python.exe -m streamlit run streamlit_app.py
 ```
 
-Open `http://localhost:5173`. Vite proxies `/api` to `http://127.0.0.1:8000`.
-
-## Checks
-
-```bash
-pytest -v backend/test_app.py
-cd frontend && npm run build
-```
+Open `http://localhost:8501`.
 
 ## Known Limitations
 
-- Real AI analysis requires valid API keys in `.env` and FFmpeg installed on `PATH`.
-- `OpenAI` multimodal adapter accepts JPG/PNG answer sheets directly; use `MULTIMODAL_PROVIDER=gemini` for PDF answer sheets.
+- Real AI analysis requires a valid `GEMINI_API_KEY` and FFmpeg installed.
 - Visual observations come strictly from a few sampled still frames and cannot establish continuous movement or infer personality, confidence, honesty, nervousness, or SSB suitability.
 - Outputs are provisional review aids only — no arbitrary scores or official selection results.
-- On Windows, if the project folder path contains `&` (e.g. `D:\PP&DT`), `npm` `.cmd` shims may fail; run `node ./node_modules/typescript/bin/tsc --noEmit` and `node ./node_modules/vite/bin/vite.js build` directly or rename the folder.
-http://localhost:8501

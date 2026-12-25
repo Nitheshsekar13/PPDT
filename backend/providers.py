@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import json
 import time
 from pathlib import Path
@@ -94,24 +93,18 @@ def _gemini_generate_with_retry(
 
 
 class MultimodalClient:
-    """Thin wrapper over Gemini (google-genai) or OpenAI (openai) structured outputs."""
+    """Thin wrapper over Google Gemini (google-genai) structured outputs."""
 
     def __init__(self, settings: Settings) -> None:
-        self.provider = settings.multimodal_provider
-        if self.provider == "gemini":
-            from google import genai
-            from google.genai import types
+        from google import genai
+        from google.genai import types
 
-            self._types = types
-            self._model = settings.gemini_model
-            self._client = genai.Client(api_key=settings.gemini_api_key)
-        elif self.provider == "openai":
-            from openai import OpenAI
-
-            self._model = settings.openai_multimodal_model
-            self._client = OpenAI(api_key=settings.openai_api_key)
-        else:
-            raise ProviderError(f"Unsupported MULTIMODAL_PROVIDER: {self.provider}")
+        if not settings.gemini_api_key:
+            raise ProviderError("Missing GEMINI_API_KEY.")
+        self.provider = "gemini"
+        self._types = types
+        self._model = settings.gemini_model
+        self._client = genai.Client(api_key=settings.gemini_api_key)
 
     def _run_structured(
         self,
@@ -122,70 +115,31 @@ class MultimodalClient:
         schema: type[T],
     ) -> T:
         full_system = f"{system}\n\n{UNTRUSTED_RULE}"
-        if self.provider == "gemini":
-            contents: list[object] = []
-            for data, mime in media or []:
-                contents.append(self._types.Part.from_bytes(data=data, mime_type=mime))
-            contents.append(prompt)
-            resp = _gemini_generate_with_retry(
-                self._client,
-                primary_model=self._model,
-                contents=contents,
-                config=self._types.GenerateContentConfig(
-                    system_instruction=full_system,
-                    response_mime_type="application/json",
-                    response_schema=schema,
-                    temperature=0.1,
-                ),
-                error_prefix="Gemini request failed",
-            )
-
-            if getattr(resp, "parsed", None) is not None and isinstance(resp.parsed, schema):
-                return resp.parsed
-            if not getattr(resp, "text", None):
-                raise ProviderError("Gemini returned an empty response.")
-            try:
-                return schema.model_validate(json.loads(resp.text))
-            except (json.JSONDecodeError, ValidationError) as exc:
-                raise ProviderError("Gemini returned invalid structured output.") from exc
-
-        # OpenAI provider
-        user_content: list[dict[str, object]] = []
+        contents: list[object] = []
         for data, mime in media or []:
-            if not mime.startswith("image/"):
-                raise ProviderError(
-                    "OpenAI multimodal adapter supports JPG/PNG images directly. "
-                    "Use MULTIMODAL_PROVIDER=gemini for PDF answer sheets."
-                )
-            b64 = base64.b64encode(data).decode("ascii")
-            user_content.append(
-                {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}
-            )
-        user_content.append({"type": "text", "text": prompt})
-        try:
-            completion = self._client.beta.chat.completions.parse(
-                model=self._model,
-                messages=[
-                    {"role": "system", "content": full_system},
-                    {"role": "user", "content": user_content},  # type: ignore[dict-item]
-                ],
-                response_format=schema,
+            contents.append(self._types.Part.from_bytes(data=data, mime_type=mime))
+        contents.append(prompt)
+        resp = _gemini_generate_with_retry(
+            self._client,
+            primary_model=self._model,
+            contents=contents,
+            config=self._types.GenerateContentConfig(
+                system_instruction=full_system,
+                response_mime_type="application/json",
+                response_schema=schema,
                 temperature=0.1,
-            )
-        except Exception as exc:
-            raise ProviderError(f"OpenAI request failed: {exc.__class__.__name__}") from exc
+            ),
+            error_prefix="Gemini request failed",
+        )
 
-        msg = completion.choices[0].message if completion.choices else None
-        if msg is None:
-            raise ProviderError("OpenAI returned no response.")
-        if getattr(msg, "parsed", None) is not None and isinstance(msg.parsed, schema):
-            return msg.parsed
-        if msg.content:
-            try:
-                return schema.model_validate(json.loads(msg.content))
-            except (json.JSONDecodeError, ValidationError) as exc:
-                raise ProviderError("OpenAI returned invalid structured output.") from exc
-        raise ProviderError("OpenAI returned empty structured output.")
+        if getattr(resp, "parsed", None) is not None and isinstance(resp.parsed, schema):
+            return resp.parsed
+        if not getattr(resp, "text", None):
+            raise ProviderError("Gemini returned an empty response.")
+        try:
+            return schema.model_validate(json.loads(resp.text))
+        except (json.JSONDecodeError, ValidationError) as exc:
+            raise ProviderError("Gemini returned invalid structured output.") from exc
 
     def read_handwritten_sheet(self, sheets: list[tuple[bytes, str]]) -> HandwrittenSheet:
         return self._run_structured(
@@ -371,88 +325,45 @@ def transcribe_audio(
     duration_seconds: float | None,
     settings: Settings,
 ) -> NarrationTranscript:
-    if settings.stt_provider == "openai":
-        from openai import OpenAI
+    from google import genai
+    from google.genai import types
 
-        client = OpenAI(api_key=settings.openai_api_key)
-        try:
-            with audio_path.open("rb") as f:
-                res = client.audio.transcriptions.create(
-                    model=settings.openai_stt_model,
-                    file=f,
-                    response_format="verbose_json",
-                    timestamp_granularities=["segment"],
-                )
-        except Exception as exc:
-            raise ProviderError(f"OpenAI Whisper request failed: {exc.__class__.__name__}") from exc
+    if not settings.gemini_api_key:
+        raise ProviderError("Missing GEMINI_API_KEY.")
 
-        segments: list[TranscriptSegment] = []
-        uncertain = False
-        for seg in getattr(res, "segments", None) or []:
-            start = float(seg["start"] if isinstance(seg, dict) else getattr(seg, "start", 0.0))
-            end = float(seg["end"] if isinstance(seg, dict) else getattr(seg, "end", start))
-            text = str(seg["text"] if isinstance(seg, dict) else getattr(seg, "text", "")).strip()
-            no_speech = float(
-                (seg.get("no_speech_prob", 0.0) if isinstance(seg, dict) else getattr(seg, "no_speech_prob", 0.0)) or 0.0
-            )
-            seg_unc = no_speech >= 0.5
-            uncertain = uncertain or seg_unc
-            if text and end >= start:
-                segments.append(
-                    TranscriptSegment(
-                        start_seconds=round(max(0.0, start), 2),
-                        end_seconds=round(end, 2),
-                        text=text,
-                        uncertain=seg_unc,
-                    )
-                )
-        return _finalize_transcript(
-            full_text=str(getattr(res, "text", "") or ""),
-            segments=segments,
-            duration_seconds=duration_seconds,
-            audio_note="Transcribed with OpenAI Whisper (segment timestamps).",
-            uncertain=uncertain,
-        )
-
-    if settings.stt_provider == "gemini":
-        from google import genai
-        from google.genai import types
-
-        client = genai.Client(api_key=settings.gemini_api_key)
-        resp = _gemini_generate_with_retry(
-            client,
-            primary_model=settings.gemini_model,
-            contents=[
-                types.Part.from_bytes(data=audio_path.read_bytes(), mime_type="audio/wav"),
-                (
-                    "Transcribe this narration audio verbatim with segment timestamps. "
-                    "Do not invent words or timestamps. "
-                    f"Audio duration hint: {duration_seconds if duration_seconds is not None else 'unknown'}s."
-                ),
-            ],
-            config=types.GenerateContentConfig(
-                system_instruction=f"You are a verbatim transcriber.\n\n{UNTRUSTED_RULE}",
-                response_mime_type="application/json",
-                response_schema=_GeminiTranscriptWrapper,
-                temperature=0.0,
+    client = genai.Client(api_key=settings.gemini_api_key)
+    resp = _gemini_generate_with_retry(
+        client,
+        primary_model=settings.gemini_model,
+        contents=[
+            types.Part.from_bytes(data=audio_path.read_bytes(), mime_type="audio/wav"),
+            (
+                "Transcribe this narration audio verbatim with segment timestamps. "
+                "Do not invent words or timestamps. "
+                f"Audio duration hint: {duration_seconds if duration_seconds is not None else 'unknown'}s."
             ),
-            error_prefix="Gemini STT request failed",
-        )
+        ],
+        config=types.GenerateContentConfig(
+            system_instruction=f"You are a verbatim transcriber.\n\n{UNTRUSTED_RULE}",
+            response_mime_type="application/json",
+            response_schema=_GeminiTranscriptWrapper,
+            temperature=0.0,
+        ),
+        error_prefix="Gemini STT request failed",
+    )
 
-        parsed = getattr(resp, "parsed", None)
-        if not isinstance(parsed, _GeminiTranscriptWrapper):
-            if not getattr(resp, "text", None):
-                raise ProviderError("Gemini STT returned an empty response.")
-            try:
-                parsed = _GeminiTranscriptWrapper.model_validate(json.loads(resp.text))
-            except (json.JSONDecodeError, ValidationError) as exc:
-                raise ProviderError("Gemini STT returned invalid structured output.") from exc
-        return _finalize_transcript(
-            full_text=parsed.full_text,
-            segments=parsed.segments,
-            duration_seconds=duration_seconds,
-            audio_note=parsed.audio_note or "Transcribed with Gemini model.",
-            uncertain=parsed.transcription_uncertain,
-        )
-
-    raise ProviderError(f"Unsupported STT_PROVIDER: {settings.stt_provider}")
+    parsed = getattr(resp, "parsed", None)
+    if not isinstance(parsed, _GeminiTranscriptWrapper):
+        if not getattr(resp, "text", None):
+            raise ProviderError("Gemini STT returned an empty response.")
+        try:
+            parsed = _GeminiTranscriptWrapper.model_validate(json.loads(resp.text))
+        except (json.JSONDecodeError, ValidationError) as exc:
+            raise ProviderError("Gemini STT returned invalid structured output.") from exc
+    return _finalize_transcript(
+        full_text=parsed.full_text,
+        segments=parsed.segments,
+        duration_seconds=duration_seconds,
+        audio_note=parsed.audio_note or "Transcribed with Gemini model.",
+        uncertain=parsed.transcription_uncertain,
+    )
