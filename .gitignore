@@ -1,0 +1,23 @@
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Candidate uploads, temporary media, and extracted frames
+uploads/
+tmp/
+ppdt_*/
+extracted_audio/
+sampled_frames/
+
+# Dependencies, virtual environments, caches
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Build output and logs
+dist/
+*.log
